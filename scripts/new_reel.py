@@ -25,8 +25,7 @@ def main(a):
     for sub in ("assets/img", "assets/audio", "assets/images_in", "out"):
         os.makedirs(os.path.join(T, sub), exist_ok=True)
     src = open(os.path.join(SKILL, "templates", "starter", "reel.py")).read()
-    src = src.replace('SKILL = os.environ.get("MM_SKILL") or os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))',
-                      f'SKILL = os.environ.get("MM_SKILL") or {SKILL!r}')
+    src = src.replace('SKILL_HINT = ""', f'SKILL_HINT = {SKILL!r}')
     src = src.replace("END = 10.0", f"END = {D:g}")
     open(os.path.join(T, "reel.py"), "w").write(src)
     shutil.copy(os.path.join(SKILL, "templates", "starter", "demo_coin.png"), os.path.join(T, "assets", "img", "demo_coin.png"))

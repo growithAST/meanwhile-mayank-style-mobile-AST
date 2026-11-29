@@ -82,21 +82,36 @@ def _frames_cv2(path):
     return a
 
 
-def _frames_avi(path):
-    """Motion-JPEG AVI written by mm_engine's fallback writer."""
+def _frames_avi(path, every=None):
+    """Motion-JPEG AVI written by mm_engine's fallback writer: walk the chunks on disk and decode only the
+    frames that are sampled (memory stays small)."""
     from PIL import Image
-    data = open(path, "rb").read()
-    us = struct.unpack("<I", data[data.index(b"avih") + 8:data.index(b"avih") + 12])[0]
-    fps = 1e6 / us
-    pos, seq, i = data.index(b"movi") + 4, [], 0
-    end = data.index(b"idx1") if b"idx1" in data else len(data)
-    while pos < end - 8:
-        tag, n = data[pos:pos + 4], struct.unpack("<I", data[pos + 4:pos + 8])[0]
-        if tag == b"00dc":
-            seq.append((i, Image.open(io.BytesIO(data[pos + 8:pos + 8 + n])).convert("RGB")))
-            i += 1
-        pos += 8 + n + (n % 2)
-    return _sample(iter(seq), fps)
+    with open(path, "rb") as f:
+        head = f.read(4096)
+        k = head.index(b"avih")
+        fps = 1e6 / struct.unpack("<I", head[k + 8:k + 12])[0]
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(0)
+        data = f.read(min(size, 1 << 16))
+        pos = data.index(b"movi") + 4
+        out, i, nxt = [], 0, 0.0
+        step = 1.0 / (every or FPS)
+        while pos < size - 8:
+            f.seek(pos)
+            h = f.read(8)
+            if len(h) < 8:
+                break
+            tag, n = h[:4], struct.unpack("<I", h[4:])[0]
+            if tag == b"idx1":
+                break
+            if tag == b"00dc":
+                if i / fps + 1e-6 >= nxt:
+                    out.append(_small(Image.open(io.BytesIO(f.read(n))).convert("RGB")))
+                    nxt += step
+                i += 1
+            pos += 8 + n + (n % 2)
+    return np.stack(out)
 
 
 def read_small(path):

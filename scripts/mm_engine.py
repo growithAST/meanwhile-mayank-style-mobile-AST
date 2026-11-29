@@ -1377,7 +1377,11 @@ class Scene(Animatable, Container):
         self.plate_path = asset(plate) if plate else None
         if size is None and self.plate_path:
             with Image.open(self.plate_path) as im:
-                size = im.size if (im.width >= W0 and im.height >= H0 and (im.width, im.height) != (W0, H0)) else (W0, H0)
+                ratio = (im.width / im.height) / (W0 / H0)
+                # a bigger plate that is NOT 9:16 is an overscan plate for camera travel (its own size);
+                # a 9:16 plate of any size is simply cover-resized to the frame
+                over = im.width >= W0 and im.height >= H0 and abs(ratio - 1) > 0.02
+                size = (round(im.width * H0 / im.height), H0) if over and im.height < H0 else (im.size if over else (W0, H0))
         self.W, self.H = size or (W0, H0)
         self.cam = Cam(ox=self.W / 2 if self.W != W0 else 540.0, oy=self.H / 2 if self.H != H0 else 960.0)
         self.shk = Cam()
@@ -1771,6 +1775,8 @@ class AVIWriter:
         self.f.write(d)
 
     def close(self):
+        """Stream the file to disk: headers with final sizes, then audio/video chunks copied from the temp file
+        (memory stays small even for long reels), then the idx1 index."""
         self.f.close()
         W, H, fps, nf = self.W, self.H, self.fps, len(self.frames)
         aud = None
@@ -1790,36 +1796,37 @@ class AVIWriter:
                                                  0, 0, W, H)
         strf_v = struct.pack("<IiiHHIIiiII", 40, W, H, 1, 24, struct.unpack("<I", b"MJPG")[0], W * H * 3, 0, 0, 0, 0)
         hdrl = chunk(b"avih", avih) + lst(b"strl", chunk(b"strh", strh_v) + chunk(b"strf", strf_v))
+        ba = 4
         if aud:
-            ba = 4
             strh_a = b"auds" + b"\0\0\0\0" + struct.pack("<IHHIIIIIIIIhhhh", 0, 0, 0, 0, 1, self.sr, 0,
                                                          len(aud) // ba, self.sr * ba, 0xFFFFFFFF, ba, 0, 0, 0, 0)
             strf_a = struct.pack("<HHIIHH", 1, 2, self.sr, self.sr * ba, ba, 16)
             hdrl += lst(b"strl", chunk(b"strh", strh_a) + chunk(b"strf", strf_a))
         hdrl = lst(b"hdrl", hdrl)
-        # movi: interleave one second of audio before each second of video
-        idx = []
-        movi_parts = []
-        off = 4
-        src = open(self.path + ".movi.tmp", "rb")
-        per = int(self.sr * 4 / fps) if aud else 0
-        apos = 0
-        for i, n in enumerate(self.frames):
+        # plan the movi list: one video frame's worth of audio before each frame
+        per = (int(self.sr / fps) * ba) if aud else 0
+        plan, apos = [], 0
+        for n in self.frames:
             if aud and apos < len(aud):
-                a = aud[apos:apos + per]; apos += len(a)
-                c = chunk(b"01wb", a); movi_parts.append(c); idx.append((b"01wb", 0x10, off, len(a))); off += len(c)
-            d = src.read(n)
-            c = b"00dc" + struct.pack("<I", n) + d
-            movi_parts.append(c); idx.append((b"00dc", 0x10, off, n)); off += len(c)
+                k = min(per, len(aud) - apos); plan.append((b"01wb", apos, k)); apos += k
+            plan.append((b"00dc", None, n))
         if aud and apos < len(aud):
-            a = aud[apos:]
-            c = chunk(b"01wb", a); movi_parts.append(c); idx.append((b"01wb", 0x10, off, len(a))); off += len(c)
-        src.close()
-        movi = b"".join(movi_parts)
-        idx1 = b"".join(tag + struct.pack("<III", fl, o, ln) for tag, fl, o, ln in idx)
-        body = b"AVI " + hdrl + lst(b"movi", movi) + chunk(b"idx1", idx1)
+            plan.append((b"01wb", apos, len(aud) - apos))
+        movi_size = 4 + sum(8 + k + (k % 2) for _, _, k in plan)
+        idx1_size = 16 * len(plan)
+        riff_size = 4 + len(hdrl) + 8 + movi_size + 8 + idx1_size
+        src = open(self.path + ".movi.tmp", "rb")
         with open(self.path, "wb") as f:
-            f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+            f.write(b"RIFF" + struct.pack("<I", riff_size) + b"AVI " + hdrl)
+            f.write(b"LIST" + struct.pack("<I", movi_size) + b"movi")
+            idx, off = [], 4
+            for tag, a, k in plan:
+                d = aud[a:a + k] if tag == b"01wb" else src.read(k)
+                f.write(tag + struct.pack("<I", k) + d + (b"\0" if k % 2 else b""))
+                idx.append(tag + struct.pack("<III", 0x10, off, k))
+                off += 8 + k + (k % 2)
+            f.write(b"idx1" + struct.pack("<I", idx1_size) + b"".join(idx))
+        src.close()
         os.remove(self.path + ".movi.tmp")
 
 
@@ -2012,14 +2019,20 @@ def render(R, out, S=1.0, jobs=1, budget=None, part_len=3.0, crf=18, preset="med
     print(f"Render {R.name}: {W}x{H} @ {R.fps} fps, {N} frames, encoder={enc}, {len(ranges)} parts "
           f"({len(ranges) - len(todo)} already done), jobs={jobs}")
     if todo:
+        pooled = False
         if jobs > 1 and budget is None and hasattr(os, "fork"):
-            import multiprocessing as mp
-            ctx = mp.get_context("fork")
-            with ctx.Pool(jobs) as pool:
-                for k, p in enumerate(pool.imap_unordered(_part_worker, [(S, a, b, path, mode, crf, preset)
-                                                                         for i, a, b, path in todo])):
-                    print(f"    part {k + 1}/{len(todo)} done ({time.time() - t_start:.0f}s)", flush=True)
-        else:
+            try:
+                import multiprocessing as mp
+                ctx = mp.get_context("fork")
+                with ctx.Pool(jobs) as pool:
+                    for k, p in enumerate(pool.imap_unordered(_part_worker, [(S, a, b, path, mode, crf, preset)
+                                                                             for i, a, b, path in todo])):
+                        print(f"    part {k + 1}/{len(todo)} done ({time.time() - t_start:.0f}s)", flush=True)
+                pooled = True
+            except Exception as e:  # noqa: BLE001  (locked-down sandboxes: no semaphores / no fork)
+                print(f"  parallel render not possible here ({type(e).__name__}); rendering parts one by one")
+                todo = [x for x in todo if not os.path.exists(x[3])]
+        if not pooled:
             for k, (i, a, b, path) in enumerate(todo):
                 if budget is not None and k > 0:
                     per = (time.time() - t_start) / k

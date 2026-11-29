@@ -27,7 +27,7 @@ def main(a):
     frames = []
     path = a[0]
     if path.lower().endswith(".avi") and not q.mm_env.find_ffmpeg():
-        frames = list(q._frames_avi(path))
+        frames = list(q._frames_avi(path, every=1))
     elif q.mm_env.find_ffmpeg():
         import subprocess
         import numpy as np

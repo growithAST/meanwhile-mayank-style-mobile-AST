@@ -11,7 +11,28 @@ this example plays SFX + a code-made dark -> calm music bed. Put a voice in with
 import os
 import sys
 
-SKILL = os.environ.get("MM_SKILL") or os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+SKILL_HINT = ""     # new_reel.py writes the skill folder here; if it moved (new chat, new upload) it is searched for
+
+
+def _find_skill():
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands, d = [os.environ.get("MM_SKILL"), SKILL_HINT], here
+    for _ in range(6):                                    # this folder and its parents
+        cands.append(d)
+        d = os.path.dirname(d)
+    for root in (os.getcwd(), os.path.dirname(here)):     # anywhere below the working folder (an unzipped upload)
+        for dp, dn, fn in os.walk(root):
+            if dp[len(root):].count(os.sep) > 3:
+                dn[:] = []
+            elif "mm_engine.py" in fn and os.path.basename(dp) == "scripts":
+                cands.append(os.path.dirname(dp))
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "scripts", "mm_engine.py")):
+            return c
+    sys.exit("Can't find the skill folder (with scripts/mm_engine.py). Unzip the skill here or set MM_SKILL.")
+
+
+SKILL = _find_skill()
 sys.path.insert(0, os.path.join(SKILL, "scripts"))
 from mm_engine import *  # noqa: E402,F401
 

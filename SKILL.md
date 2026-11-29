@@ -29,7 +29,10 @@ land, stack, light up and get pushed while the camera keeps moving and a two-lin
 - **Time limits:** some sandboxes stop a command after ~30 s or a few minutes. Long renders use `--budget 25` and
   are **re-run with the same command** until they print `DONE` (finished parts are kept). Say this to the user
   in one line so they aren't surprised by several steps.
-- **Beginner-friendly:** the user is on a phone. One short message at a time, plain words, tell them exactly what
+- **Python-only code tools** (no shell): run every script as
+  `import subprocess, sys; subprocess.run([sys.executable, "reel.py", "--snap"], cwd=reel_dir)` (`sys.executable` is
+  the Python that has NumPy). Read the printed output after each run.
+- - **Beginner-friendly:** the user is on a phone. One short message at a time, plain words, tell them exactly what
   to upload or reply. Never ask them to run commands.
 - **Files the user sends** (voice-over, images, music) arrive as uploads: copy them into the reel folder.
   **Files you send back:** the stills sheet (`out/snaps/_sheet.jpg`), the preview / final MP4.
@@ -49,8 +52,9 @@ land, stack, light up and get pushed while the camera keeps moving and a two-lin
    record it; a voice-over → go to Workflow step 2.
 5. Follow **§4 Workflow**. After every step, tick it in `PROGRESS.md` and write what you wait for.
 
-**`continue`**: ask them to upload the reel folder (zip) if this is a new chat, read its `PROGRESS.md`, re-run the
-cloud check silently, say in two lines where it stands, and carry on from the first unticked step.
+**`continue`**: ask them to upload the reel folder (zip) if this is a new chat (and the skill zip again), unzip both,
+read `PROGRESS.md`, re-run the cloud check silently (a `reel.py` finds the skill by itself when it is unzipped in
+the same working folder; otherwise set the `MM_SKILL` environment variable to the skill folder), say in two lines where it stands, and carry on from the first unticked step.
 
 **What is in this skill**
 
